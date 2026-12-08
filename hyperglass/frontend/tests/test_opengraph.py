@@ -114,6 +114,45 @@ def test_write_opengraph(
     assert [p.name for p in images.iterdir()] == ["opengraph.jpg"]
 
 
+def _transparent(path: Path, mode: str) -> Path:
+    """Save a transparent white image with an opaque red block in the middle."""
+    with Image.new("RGBA", (400, 200), (255, 255, 255, 0)) as image:
+        image.paste((255, 0, 0, 255), (150, 50, 250, 150))
+        if mode == "P":
+            image = image.convert("P")
+            image.info["transparency"] = image.getpixel((0, 0))
+            image.save(path, transparency=image.info["transparency"])
+        else:
+            image.convert(mode).save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("mode", "block"),
+    (("RGBA", (255, 0, 0)), ("LA", (76, 76, 76)), ("P", (255, 0, 0))),
+)
+def test_write_opengraph_transparent_explicit_image(
+    tmp_path: Path, mode: str, block: t.Tuple[int, int, int]
+) -> None:
+    """A transparent explicit image is centred on the black theme colour (#805)."""
+    og = _transparent(tmp_path / "og.png", mode)
+    images = tmp_path / "images"
+    images.mkdir()
+
+    assert write_opengraph(_ui_web({"opengraph": {"image": str(og)}}), images)
+
+    with Image.open(images / "opengraph.jpg") as image:
+        assert image.format == "JPEG"
+        assert image.size == (1200, 630)
+        pixels = image.convert("RGB")
+        # The image spans (400, 215) to (800, 415). Its transparent area shows the
+        # background, and its opaque block sits in the middle of the preview.
+        for point, colour in (((0, 0), (0, 0, 0)), ((420, 230), (0, 0, 0)), ((600, 315), block)):
+            assert all(abs(a - b) < 8 for a, b in zip(pixels.getpixel(point), colour, strict=True))
+    assert og.exists()
+    assert [p.name for p in images.iterdir()] == ["opengraph.jpg"]
+
+
 def test_write_opengraph_unbranded(tmp_path: Path) -> None:
     """The built-in logos write the built-in image and leave it in place."""
     images = tmp_path / "images"
@@ -137,6 +176,26 @@ def test_write_opengraph_unreadable_logo_uses_builtin(tmp_path: Path) -> None:
 
     assert (images / "opengraph.jpg").exists()
     assert dark.exists()
+
+
+def test_write_opengraph_opaque_palette_explicit_image(tmp_path: Path) -> None:
+    """An opaque palette image, as PNG optimisers write, is saved as JPEG (#805)."""
+    og = tmp_path / "og.png"
+    with Image.new("RGB", (1200, 630), (255, 0, 0)) as image:
+        image.convert("P").save(og)
+    with Image.open(og) as image:
+        assert image.mode == "P" and not image.has_transparency_data
+    images = tmp_path / "images"
+    images.mkdir()
+
+    assert write_opengraph(_ui_web({"opengraph": {"image": str(og)}}), images)
+
+    with Image.open(images / "opengraph.jpg") as image:
+        assert image.format == "JPEG"
+        assert image.size == (1200, 630)
+        red, green, blue = image.convert("RGB").getpixel((600, 315))
+        assert red > 240 and green < 15 and blue < 15
+    assert og.exists()
 
 
 @pytest.mark.parametrize(
